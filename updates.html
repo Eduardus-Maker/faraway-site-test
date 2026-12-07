@@ -278,7 +278,6 @@
     border:1px solid color-mix(in srgb,var(--green) 35%,transparent);
     color:var(--green);padding:3px 10px;border-radius:999px;
   }
-  .news-card .n-image{display:block;width:100%;max-height:440px;object-fit:cover;border-radius:12px;margin:12px 0 14px;border:1px solid var(--border)}
   .news-card h3{font-size:17px;font-weight:800;letter-spacing:-.3px;margin-bottom:8px}
   .news-card p{font-size:14px;color:var(--text-2);line-height:1.65}
   .news-card .n-foot{margin-top:12px;padding-top:12px;border-top:1px dashed var(--border);display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:12.5px;color:var(--dim)}
@@ -654,8 +653,7 @@ async function loadNews(){
           ${n.tag ? `<span class="n-tag">${escapeHTML(n.tag)}</span>` : ''}
         </div>
         <h3>${escapeHTML(n.title || '')}</h3>
-        ${n.image_url ? `<img class="n-image" src="${escapeHTML(n.image_url)}" alt="" loading="lazy">` : ''}
-        <p>${escapeHTML(n.text || n.content || '').replace(/\n/g, '<br>')}</p>
+        <p>${escapeHTML(n.text || n.content || '')}</p> <!-- Добавил n.content на случай, если поле называется иначе -->
         ${n.link ? `<div class="n-foot"><a href="${escapeHTML(n.link)}" target="_blank" rel="noopener">Источник в Telegram ↗</a></div>` : ''}
       </article>
     `).join('');
