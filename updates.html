@@ -649,11 +649,12 @@ async function loadNews(){
     list.innerHTML = news.map(n => `
       <article class="news-card">
         <div class="n-head">
-          <span class="n-date">📅 ${escapeHTML(n.date || '')}</span>
+          <span class="n-date">📅 ${escapeHTML(n.date && /^\d{4}-\d{2}-\d{2}T/.test(n.date) ? fmtDate(n.date) : (n.date || ''))}</span>
           ${n.tag ? `<span class="n-tag">${escapeHTML(n.tag)}</span>` : ''}
         </div>
         <h3>${escapeHTML(n.title || '')}</h3>
-        <p>${escapeHTML(n.text || n.content || '')}</p> <!-- Добавил n.content на случай, если поле называется иначе -->
+        <p>${escapeHTML(n.text || n.content || '')}</p>
+        ${(Array.isArray(n.photos) && n.photos.length ? n.photos : (n.photo ? [n.photo] : [])).map(src => `<a href="${escapeHTML(src)}" target="_blank" rel="noopener"><img src="${escapeHTML(src)}" alt="" loading="lazy" style="display:block;width:100%;max-height:420px;object-fit:contain;border-radius:12px;margin-top:12px;background:var(--bg-1)"></a>`).join('')}
         ${n.link ? `<div class="n-foot"><a href="${escapeHTML(n.link)}" target="_blank" rel="noopener">Источник в Telegram ↗</a></div>` : ''}
       </article>
     `).join('');

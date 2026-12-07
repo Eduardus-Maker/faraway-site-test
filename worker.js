@@ -32,6 +32,9 @@ export default {
       if (path === '/api/bot/user' && request.method === 'POST') return await botSaveUser(request, env, cors);
       if (path === '/api/bot/admins' && request.method === 'GET') return await botGetAdmins(request, env, cors);
       if (path === '/api/bot/sync-github' && request.method === 'POST') return await botSyncGithub(request, env, cors);
+      if (path === '/api/bot/news/media' && request.method === 'POST') return await botNewsMedia(request, env, cors);
+      if (path === '/api/bot/news' && request.method === 'POST') return await botNewsCreate(request, env, cors);
+      if (path.startsWith('/news-media/') && request.method === 'GET') return await newsMediaGet(request, env, cors, path.slice('/news-media/'.length));
 
       // --- 3. АДМИНКА ---
       if (path === '/api/admin/stats' && request.method === 'GET') return await getStats(request, env, cors);
@@ -492,15 +495,27 @@ async function listRoles(request, env, cors) {
   } catch(e) { return json({ error: e.message }, e.status || 500, cors); }
 }
 /* ============================================================ НОВОСТИ ============================================================ */
+function newsDateSortValue(value) {
+  const s = String(value || '');
+  let d = new Date(s);
+  if (!Number.isNaN(d.getTime())) return d.getTime();
+  const m = s.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/);
+  if (m) return new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1])).getTime();
+  return 0;
+}
 async function newsList(env, cors) {
   const raw = await env.AZFW_KV.get('news:all');
-  return json({ news: (raw ? JSON.parse(raw) : []).slice(-50).reverse() }, 200, cors);
+  const all = raw ? JSON.parse(raw) : [];
+  // Игровые новости Telegram остаются в этой вкладке; старые записи админки
+  // не удаляем и продолжаем показывать совместимо с прежним форматом.
+  return json({ news: all.slice().sort((a,b) => newsDateSortValue(b.date) - newsDateSortValue(a.date)) }, 200, cors);
 }
 async function adminNewsList(request, env, cors) {
   try {
     await requireAdmin(request, env, cors);
     const raw = await env.AZFW_KV.get('news:all');
-    return json({ news: (raw ? JSON.parse(raw) : []).slice(-50).reverse() }, 200, cors);
+    const all = raw ? JSON.parse(raw) : [];
+    return json({ news: all.slice().sort((a,b) => newsDateSortValue(b.date) - newsDateSortValue(a.date)) }, 200, cors);
   } catch(e) { return json({ error: e.message }, 500, cors); }
 }
 async function adminNewsCreate(request, env, cors) {
@@ -510,9 +525,57 @@ async function adminNewsCreate(request, env, cors) {
     const raw = await env.AZFW_KV.get('news:all');
     const news = raw ? JSON.parse(raw) : [];
     news.push({ ...body, id: Date.now().toString(), created_at: Date.now() });
-    await env.AZFW_KV.put('news:all', JSON.stringify(news.slice(-100)));
+    await env.AZFW_KV.put('news:all', JSON.stringify(news));
     return json({ ok: true }, 200, cors);
   } catch(e) { return json({ error: e.message }, 500, cors); }
+}
+async function botNewsCreate(request, env, cors) {
+  try {
+    await checkBotSecret(request, env);
+    const body = await request.json();
+    if (!body.telegram_message_id || !body.date || !body.text && !body.photos?.length && !body.photo) {
+      return json({ error: 'telegram_message_id, date and text/photo are required' }, 400, cors);
+    }
+    const raw = await env.AZFW_KV.get('news:all');
+    const news = raw ? JSON.parse(raw) : [];
+    const key = String(body.telegram_message_id);
+    const existing = news.findIndex(n => n.source === 'telegram' && String(n.telegram_message_id) === key);
+    const item = {
+      ...body, id: existing >= 0 ? news[existing].id : `tg_${key}`,
+      source: 'telegram', created_at: existing >= 0 ? news[existing].created_at : Date.now()
+    };
+    if (existing >= 0) news[existing] = { ...news[existing], ...item };
+    else news.push(item);
+    await env.AZFW_KV.put('news:all', JSON.stringify(news));
+    return json({ ok: true, duplicate: existing >= 0, id: item.id }, 200, cors);
+  } catch(e) { return json({ error: e.message }, e.message === 'Unauthorized bot' ? 401 : 500, cors); }
+}
+async function botNewsMedia(request, env, cors) {
+  try {
+    await checkBotSecret(request, env);
+    if (!env.NEWS_MEDIA) return json({ error: 'R2 binding NEWS_MEDIA is not configured' }, 503, cors);
+    const form = await request.formData();
+    const file = form.get('file');
+    if (!file || typeof file.arrayBuffer !== 'function') return json({ error: 'file is required' }, 400, cors);
+    if (file.size > 12 * 1024 * 1024) return json({ error: 'Image is larger than 12 MB' }, 413, cors);
+    const ext = (file.name || 'image.jpg').split('.').pop().toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg';
+    const key = `telegram/${Date.now()}_${crypto.randomUUID()}.${ext}`;
+    await env.NEWS_MEDIA.put(key, await file.arrayBuffer(), {
+      httpMetadata: { contentType: file.type || 'application/octet-stream', cacheControl: 'public, max-age=31536000, immutable' }
+    });
+    const url = new URL(`/news-media/${key}`, request.url).toString();
+    return json({ ok: true, key, url }, 200, cors);
+  } catch(e) { return json({ error: e.message }, e.message === 'Unauthorized bot' ? 401 : 500, cors); }
+}
+async function newsMediaGet(request, env, cors, key) {
+  if (!env.NEWS_MEDIA) return json({ error: 'Media storage unavailable' }, 503, cors);
+  const object = await env.NEWS_MEDIA.get(key);
+  if (!object) return json({ error: 'Not found' }, 404, cors);
+  const headers = new Headers(cors);
+  object.writeHttpMetadata(headers);
+  headers.set('etag', object.httpEtag);
+  headers.set('cache-control', 'public, max-age=31536000, immutable');
+  return new Response(object.body, { headers });
 }
 async function adminNewsDelete(request, env, cors, id) {
   try {
