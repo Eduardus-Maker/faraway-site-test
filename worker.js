@@ -32,6 +32,8 @@ export default {
       if (path === '/api/bot/user' && request.method === 'POST') return await botSaveUser(request, env, cors);
       if (path === '/api/bot/admins' && request.method === 'GET') return await botGetAdmins(request, env, cors);
       if (path === '/api/bot/sync-github' && request.method === 'POST') return await botSyncGithub(request, env, cors);
+      if (path === '/api/bot/news' && request.method === 'POST') return await botCreateNews(request, env, cors);
+      if (path.startsWith('/api/news/media/') && request.method === 'GET') return await newsMedia(request, env, cors);
 
       // --- 3. АДМИНКА ---
       if (path === '/api/admin/stats' && request.method === 'GET') return await getStats(request, env, cors);
@@ -181,7 +183,7 @@ async function getStats(request, env, cors) {
 /* ============================================================ API БОТА ============================================================ */
 async function checkBotSecret(request, env) {
   const auth = request.headers.get('Authorization') || '';
-  if (auth !== `Bearer ${env.BOT_SECRET}`) throw new Error('Unauthorized bot');
+  if (!env.BOT_SECRET || auth !== `Bearer ${env.BOT_SECRET}`) throw { status: 401, message: 'Unauthorized bot' };
 }
 
 async function botGetUser(request, env, cors) {
@@ -492,36 +494,102 @@ async function listRoles(request, env, cors) {
   } catch(e) { return json({ error: e.message }, e.status || 500, cors); }
 }
 /* ============================================================ НОВОСТИ ============================================================ */
-async function newsList(env, cors) {
+async function readNews(env) {
   const raw = await env.AZFW_KV.get('news:all');
-  return json({ news: (raw ? JSON.parse(raw) : []).slice(-50).reverse() }, 200, cors);
+  return raw ? JSON.parse(raw) : [];
 }
+
+async function newsList(env, cors) {
+  const news = await readNews(env);
+  news.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+  return json({ news }, 200, cors);
+}
+
 async function adminNewsList(request, env, cors) {
   try {
     await requireAdmin(request, env, cors);
-    const raw = await env.AZFW_KV.get('news:all');
-    return json({ news: (raw ? JSON.parse(raw) : []).slice(-50).reverse() }, 200, cors);
-  } catch(e) { return json({ error: e.message }, 500, cors); }
+    const news = await readNews(env);
+    news.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+    return json({ news }, 200, cors);
+  } catch(e) { return json({ error: e.message }, e.status || 401, cors); }
 }
+
 async function adminNewsCreate(request, env, cors) {
   try {
     await requireAdmin(request, env, cors);
     const body = await request.json();
-    const raw = await env.AZFW_KV.get('news:all');
-    const news = raw ? JSON.parse(raw) : [];
-    news.push({ ...body, id: Date.now().toString(), created_at: Date.now() });
-    await env.AZFW_KV.put('news:all', JSON.stringify(news.slice(-100)));
+    const news = await readNews(env);
+    news.push({ ...body, id: body.id || `admin_${Date.now()}`, created_at: Date.now() });
+    await env.AZFW_KV.put('news:all', JSON.stringify(news));
     return json({ ok: true }, 200, cors);
-  } catch(e) { return json({ error: e.message }, 500, cors); }
+  } catch(e) { return json({ error: e.message }, e.status || 500, cors); }
 }
+
 async function adminNewsDelete(request, env, cors, id) {
   try {
     await requireAdmin(request, env, cors);
-    const raw = await env.AZFW_KV.get('news:all');
-    let news = raw ? JSON.parse(raw) : [];
-    news = news.filter(n => n.id !== id);
+    const news = await readNews(env);
+    const filtered = news.filter(n => String(n.id) !== String(id));
+    await env.AZFW_KV.put('news:all', JSON.stringify(filtered));
+    return json({ ok: true, deleted: news.length - filtered.length }, 200, cors);
+  } catch(e) { return json({ error: e.message }, e.status || 500, cors); }
+}
+
+// Приём публикаций от Telegram-бота. Для фотографий требуется R2 binding NEWS_MEDIA.
+async function botCreateNews(request, env, cors) {
+  try {
+    await checkBotSecret(request, env);
+    const form = await request.formData();
+    const rawPayload = form.get('payload');
+    if (!rawPayload) return json({ error: 'Missing payload' }, 400, cors);
+    const body = JSON.parse(rawPayload);
+    if (!body.source_id || !body.date) return json({ error: 'source_id and date are required' }, 400, cors);
+
+    const news = await readNews(env);
+    const existing = news.find(n => String(n.source_id) === String(body.source_id));
+    if (existing) return json({ ok: true, duplicate: true, id: existing.id }, 200, cors);
+
+    const image = form.get('image');
+    let imageUrl = body.image_url || null;
+    if (image && typeof image.arrayBuffer === 'function' && image.size > 0) {
+      if (!env.NEWS_MEDIA) return json({ error: 'R2 binding NEWS_MEDIA is not configured' }, 503, cors);
+      if (image.size > 10 * 1024 * 1024) return json({ error: 'Image exceeds 10 MB limit' }, 413, cors);
+      const contentType = image.type || 'application/octet-stream';
+      if (!contentType.startsWith('image/')) return json({ error: 'Only image uploads are supported' }, 400, cors);
+      const key = `telegram/${String(body.source_id).replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+      await env.NEWS_MEDIA.put(key, image.stream(), { httpMetadata: { contentType } });
+      imageUrl = `/api/news/media/${encodeURIComponent(key)}`;
+    }
+
+    const item = {
+      id: `tg_${String(body.source_id)}`,
+      source: 'telegram',
+      source_id: String(body.source_id),
+      title: String(body.title || '').slice(0, 180),
+      text: String(body.text || ''),
+      date: String(body.date),
+      tag: body.tag || 'Telegram',
+      link: String(body.link || ''),
+      image_url: imageUrl,
+      created_at: Date.now()
+    };
+    news.push(item);
     await env.AZFW_KV.put('news:all', JSON.stringify(news));
-    return json({ ok: true }, 200, cors);
+    return json({ ok: true, id: item.id, total: news.length }, 201, cors);
+  } catch(e) { return json({ error: e.message }, e.status || 500, cors); }
+}
+
+async function newsMedia(request, env, cors) {
+  try {
+    if (!env.NEWS_MEDIA) return json({ error: 'Media storage is not configured' }, 503, cors);
+    const key = decodeURIComponent(new URL(request.url).pathname.replace('/api/news/media/', ''));
+    const object = await env.NEWS_MEDIA.get(key);
+    if (!object) return json({ error: 'Not found' }, 404, cors);
+    const headers = new Headers(cors);
+    object.writeHttpMetadata(headers);
+    headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+    headers.set('X-Content-Type-Options', 'nosniff');
+    return new Response(object.body, { headers });
   } catch(e) { return json({ error: e.message }, 500, cors); }
 }
 async function setRole(request, env, cors) {
