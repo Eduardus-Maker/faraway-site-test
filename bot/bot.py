@@ -21,7 +21,7 @@ from aiogram.client.session.aiohttp import AiohttpSession
 proxy_from_env = os.getenv('PROXY_URL') 
 proxy_url = "http://127.0.0.1:10809"
 session = AiohttpSession(proxy="http://127.0.0.1:10809")
-BOT_TOKEN = "8705394880:AAFrwqmqAiLup3TSicNhuYzv2-2vEOX1s1w"
+BOT_TOKEN = "9091000046:AAHmffEJArBo_yB_3lN1HyPY3LlffAKEhr8"
 WORKER_URL = "https://azfw26-api.eduardusmaker.workers.dev"
 BOT_SECRET = "bot_secret_connect_2281007"
 ADMIN_PANEL_URL = "https://arizona-faraway.tech/admin.html" # Если не работает без ВПН, смени домен!
